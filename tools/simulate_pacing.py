@@ -30,6 +30,11 @@ def main():
     ap.add_argument("--sigma", type=float, default=None, help="间隔对数正态 σ")
     ap.add_argument("--nmin", type=int, default=None)
     ap.add_argument("--nmax", type=int, default=None)
+    ap.add_argument(
+        "--no-play",
+        action="store_true",
+        help="不写 PLAY_START/PLAY_END 行（复现旧日志：顺序类特征将不可测）",
+    )
     args = ap.parse_args()
 
     block = {"enabled": True}
@@ -75,7 +80,13 @@ def main():
             # 间隔发生在两首之间，因此第一首之前不计间隔（与 2026-12-04 的顺序一致）
             if i > 0:
                 t += timedelta(seconds=pacing.interval())
+            if not args.no_play:
+                lines.append(f"[{t:%Y-%m-%d %H:%M:%S}] [DEBUG] 听歌上报（PLAY_START）成功")
             t += timedelta(seconds=pacing.play_seconds({"duration": pacing.rng.randint(180, 300) * 1000}))
+            if not args.no_play:
+                lines.append(f"[{t:%Y-%m-%d %H:%M:%S}] [DEBUG] 听歌上报（PLAY_END）成功")
+                # 曲终到点评分的手速，和 report_listen() 里的 0.8~4s 对齐
+                t += timedelta(seconds=pacing.rng.uniform(0.8, 4.0))
             lines.append(
                 f"[{t:%Y-%m-%d %H:%M:%S}] [INFO] 「#{100000 + idx * 10 + i}」- 评分完成：{pacing.rng.randint(1, 5)}分"
             )
