@@ -19,6 +19,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import requests
 
 from src.ledger import Ledger, TARGET_POINTS
+from src.pacing import from_config
 from src.points import get_partner_points, query_pick_rights
 from src.signer import ScoreEngine
 from src.tasks import DailyTask, ExtraTask
@@ -45,10 +46,26 @@ def run_account(account: dict, debug: bool = False):
     logger = Logger(name)
 
     session = requests.Session()
+    # requests 默认不发 Accept-Language / Accept-Encoding；补上基础头。
+    # 不伪造 UA（默认 python-requests），Referer 仍按接口在调用处设置。
+    session.headers.update(
+        {
+            "Accept": "*/*",
+            "Accept-Language": "zh-CN,zh;q=0.9",
+            "Accept-Encoding": "gzip, deflate",
+        }
+    )
     session.cookies.set("MUSIC_U", account.get("Cookie_MUSIC_U", ""))
     session.cookies.set("__csrf", account.get("Cookie___csrf", ""))
 
     config = {**account, "_debug": debug, "_comment_pool": account.get("comment_pool", [])}
+
+    # 0. 节奏引擎（间隔分布 / 每日配额 / 出勤 / 播放时长）
+    #    账号级 "humanize" 块优先；没写则用 src/pacing.py 的 DEFAULTS
+    pacing = from_config(config)
+    config["_pacing"] = pacing
+    if not pacing.enabled:
+        logger.warning("[%s] humanize 已关闭：回到固定窗口 + 每日满额（机器指纹明显）" % name)
 
     cfg = Config()
     notifier = Notifier(cfg, logger)
@@ -65,11 +82,29 @@ def run_account(account: dict, debug: bool = False):
         )
         return {"name": name, "error": msg}
 
-    ledger = Ledger(name=name)
+    # 达标线：账号级 target_points 优先（账本报告与自动停止共用同一个值）
+    target = int(account.get("target_points", TARGET_POINTS))
+    ledger = Ledger(name=name, target=target)
+
+    # 1.5 出勤：真人不会天天上线。按 (账号, 日期) 确定性抽样，
+    #     同一天重跑结论一致（不会靠重试"刷出"出勤记录）。
+    if not pacing.should_run_today(name):
+        logger.info(f"[{name}] 今日休息（出勤率 {pacing.cfg['attend_rate']:.0%}，本次主动跳过）")
+        notifier.send(
+            f"melody-voter [{name}] 今日休息",
+            "出勤抽样判定今天不上线（拟人化：真人会漏天）。\n"
+            "明天会按同样的规则重新抽样。",
+        )
+        return {"name": name, "done": 0, "failed": 0, "skipped": "rest_day"}
+
+    # 每日目标（默认 5~8 首；15% 概率只做 2~4 首），替代原来的固定 5+15
+    quota = pacing.daily_quota()
+    config["_daily_quota"] = quota
+    logger.info(f"[{name}] 今日目标 {quota} 首（均值间隔 ≈{pacing.expected_interval():.0f}s）")
 
     # 2. 达标自动停止：本期积分 ≥ 达标线 → 不评分（防超额刷分触发风控）。
     #    新结算期平台清零后自动恢复，无需手动干预；积分查询失败时放行、不误停
-    target = int(account.get("target_points", TARGET_POINTS))
+    #    target 在上面已按账号配置解析（与 ledger 共用，避免两套口径）
     pts = get_partner_points(session, account.get("Cookie___csrf", ""), logger)
     cur = pts.get("integral") if pts else None
     if account.get("stop_at_target", True) and cur is not None and cur >= target:
@@ -114,25 +149,28 @@ def run_account(account: dict, debug: bool = False):
     def comment_cb():
         if not (account.get("enable_comment", True) and config["_comment_pool"]):
             return ""
+        # 真人不会每首都留评（默认 40% 概率，humanize.comment_prob）
+        if not pacing.chance("comment_prob"):
+            return ""
         pool = config["_comment_pool"]
         unused = [c for c in pool if c not in used_comments]
         pick = random.choice(unused) if unused else random.choice(pool)
         used_comments.add(pick)
         return pick
 
-    # 5. 基础任务
+    # 5. 基础任务（get_tasks 只在 DailyTask.run 内部取一次，避免重复请求）
     daily = DailyTask(session, logger, config)
-    complete, task_data = daily.get_tasks()
-    if not complete and task_data.get("works"):
-        daily_result = daily.run(pick_score, tags_cb, comment_cb)
-    else:
-        daily_result = {"type": "daily", "done": 0, "failed": 0, "id": str(task_data.get("id", ""))}
+    daily_result = daily.run(pick_score, tags_cb, comment_cb)
 
     # 6. 额外任务（使用每日任务 task_id，新协议需要）
     extra = ExtraTask(session, logger, config)
     try:
         extra_result = extra.run(
-            pick_score, tags_cb, comment_cb, task_id=daily_result.get("id", "")
+            pick_score,
+            tags_cb,
+            comment_cb,
+            task_id=daily_result.get("id", ""),
+            remaining_quota=max(0, quota - daily_result.get("done", 0)),
         )
     except Exception as e:
         logger.error(f"额外任务失败: {e}")
@@ -141,7 +179,7 @@ def run_account(account: dict, debug: bool = False):
     # pick-right 诊断探针（只读、失败静默）：为「大众分一致性」策略攒样本
     pr = query_pick_rights(session, account.get("Cookie___csrf", ""), logger)
     if pr is not None:
-        logger.info(f"pick-right 探针: {json.dumps(pr, ensure_ascii=False)[:500]}")
+        logger.debug(f"pick-right 探针: {json.dumps(pr, ensure_ascii=False)[:500]}")
 
     total_done = daily_result.get("done", 0) + extra_result.get("done", 0)
     total_failed = daily_result.get("failed", 0) + extra_result.get("failed", 0)
@@ -216,7 +254,10 @@ def main():
 
     if args.report:
         for acc in config.accounts:
-            ledger = Ledger(name=acc.get("name", "default"))
+            ledger = Ledger(
+                name=acc.get("name", "default"),
+                target=int(acc.get("target_points", TARGET_POINTS)),
+            )
             print(ledger.print_report(show_est=True))
             print()
         return

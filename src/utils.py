@@ -14,6 +14,21 @@ LOG_DIR = os.path.join(BASE_DIR, "data", "logs")
 LEDGER_DIR = os.path.join(BASE_DIR, "data", "ledger")
 
 
+def work_ref(work: dict) -> tuple:
+    """日志里的作品标识（默认脱敏）。
+
+    public 仓库的 Actions 日志对所有人生效：歌名 + 歌手 + 时间就是收听画像，
+    所以默认只打作品 id（#123）和占位歌手（-）。
+    本地排查需要可读性时设 MELODY_LOG_TITLES=1。
+    返回值保持 "「name」artist 评分完成：N分" 的形态，避免破坏 human-or-bot
+    等下游日志解析（SCORE 正则依赖这个形状）。
+    """
+    if os.environ.get("MELODY_LOG_TITLES") == "1":
+        return work.get("name", ""), work.get("authorName", "")
+    return f"#{work.get('id', '?')}", "-"
+
+
+
 class Config:
     """读取 config/setting.json；兼容旧版单账号格式"""
 
@@ -90,8 +105,9 @@ class CookieValidator:
             ).json()
             profile = resp.get("profile")
             if profile:
-                self.logger.info(f"Cookie有效，用户: {profile.get('nickname')}")
-                return True, profile.get("nickname")
+                # 不打印昵称：它会把这个 GitHub 账号和网易云账号绑在一起
+                self.logger.info("Cookie有效")
+                return True, "ok"
             return False, "Cookie无效或已过期（无法获取用户信息）"
         except Exception as e:
             return False, f"验证失败: {e}"

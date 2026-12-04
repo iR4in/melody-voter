@@ -122,8 +122,10 @@ def main():
     args = parser.parse_args()
 
     session = requests.Session()
+    # 保留 requests 默认 UA：此前这里写的是缺 Chrome/Safari 段的残缺 Chrome 串，
+    # 本身即异常指纹（2026-12-03 审计：UA_MALFORMED）。若登录被验证码拦截，
+    # 优先换网络环境，不要靠改 UA 绕过。
     session.headers.update({
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
         "Referer": "https://music.163.com/",
     })
 

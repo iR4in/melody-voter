@@ -49,9 +49,19 @@ def _day_points(d: int) -> float:
 
 
 class Ledger:
-    def __init__(self, name: str = "main"):
+    def __init__(self, name: str = "main", target: int = None):
+        """target: 本期达标线。由调用方从账号配置 target_points 传入；
+        未传时退回模块常量 TARGET_POINTS（320）。
+
+        2026-12-03 修正：此前 self.target 恒为 TARGET_POINTS，导致
+        「配置里 target_points=400」只影响自动停止，账本报告仍按 320 算，
+        两个数字对不上。
+        """
         self.name = name
-        self.target = TARGET_POINTS
+        try:
+            self.target = int(target) if target is not None else TARGET_POINTS
+        except (TypeError, ValueError):
+            self.target = TARGET_POINTS
         os.makedirs(LEDGER_DIR, exist_ok=True)
 
     @staticmethod

@@ -6,7 +6,13 @@
       "Cookie___csrf": "您的__csrf值",
       "wait_time_min": 15,
       "wait_time_max": 20,
-      "score_weights": {"1": 5, "2": 15, "3": 60, "4": 15, "5": 5},
+      "score_weights": {
+        "1": 5,
+        "2": 15,
+        "3": 60,
+        "4": 15,
+        "5": 5
+      },
       "extra_task_limit": 0,
       "stop_at_target": true,
       "target_points": 320,
@@ -44,7 +50,20 @@
         "整首歌的密度控制得很好，留白和铺满都恰到好处",
         "副歌第二遍进来才意识到刚才那段预副歌有多重要",
         "听完只想说这歌进我年度候选了，循环警告"
-      ]
+      ],
+      "humanize": {
+        "enabled": true,
+        "interval_median": 150,
+        "interval_sigma": 0.75,
+        "long_pause_prob": 0.08,
+        "daily_min": 5,
+        "daily_max": 8,
+        "attend_rate": 0.82,
+        "play_seconds_min": 60,
+        "play_seconds_max": 150,
+        "comment_prob": 0.4,
+        "sync_yun_circle_prob": 0.3
+      }
     }
   ],
   "notify_email": "",

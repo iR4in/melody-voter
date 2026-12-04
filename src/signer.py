@@ -8,6 +8,8 @@ from typing import Dict, Tuple
 
 from Crypto.Cipher import AES
 
+from .utils import work_ref
+
 PUB_KEY = "010001"
 MODULUS = "00e0b509f6259df8642dbc35662901477df22677ec152b5ff68ace615bb7b725152b3ab17a876aea8a5aa76d2e417629ec4ee341f56135fccf695280104e0312ecbda92557c93870114af6c9d05c4f7f0c3685b7a46bee255932575cce10b424d813cfe4875d3e82047b97ddef52741d546b8e289dc6935b3ece0462db0a22b8e7"
 IV = "0102030405060708"
@@ -133,12 +135,24 @@ class Signer:
         评分并返回 (是否成功, 响应体)
         extra_score: 小评分维度 JSON 字符串，如 '{"2":4,"3":5}'（新协议必需）
         """
+        # 日志用脱敏标识（默认 #id + "-"，MELODY_LOG_TITLES=1 才显示歌名）
+        name, artist = work_ref(work)
         try:
-            delay = random.uniform(
-                self.config.get("wait_time_min", 10),
-                self.config.get("wait_time_max", 20),
-            )
-            self.logger.debug(f"评分前等待 {delay:.1f}s")
+            # 相邻评分的**唯一**一处在评分前等待。
+            # 不要在 tasks 层再睡一次：两段 sleep 叠加会把配置窗口压成更窄的分布。
+            #
+            # 2026-12-03：等待形态从 U(15,20) 改为对数正态 + 长尾（src/pacing.py）。
+            # 理由：均匀窗口的 log-σ 只有 0.086（机器区间 <0.2），改后会落在 0.5~0.7。
+            pacing = self.config.get("_pacing")
+            if pacing is not None and pacing.enabled:
+                delay = pacing.interval()
+                self.logger.debug(f"评分前等待 {delay:.1f}s（对数正态）")
+            else:
+                delay = random.uniform(
+                    self.config.get("wait_time_min", 15),
+                    self.config.get("wait_time_max", 20),
+                )
+                self.logger.debug(f"评分前等待 {delay:.1f}s（固定窗口）")
             time.sleep(delay)
 
             csrf = str(self.session.cookies.get("__csrf", ""))
@@ -156,7 +170,7 @@ class Signer:
 
             # 乐评预检必须在 evaluate 之前（详见 _antispam_comment 注释）
             if comment:
-                self._antispam_comment(comment, work["id"], work.get("name", ""))
+                self._antispam_comment(comment, work["id"], name)
 
             data = {
                 "taskId": self.task_id,
@@ -165,7 +179,8 @@ class Signer:
                 "tags": tags,
                 "customTags": "[]",
                 "comment": comment,
-                "syncYunCircle": "true",
+                # 真人不会每首都同步到云圈：默认 30% 概率（humanize.sync_yun_circle_prob）
+                "syncYunCircle": "true" if (pacing is None or pacing.chance("sync_yun_circle_prob")) else "false",
                 "syncComment": "true" if comment else "false",
                 "extraScore": extra_score,
                 "source": "mp-music-partner",
@@ -187,7 +202,7 @@ class Signer:
                     ).json()
                 except Exception as e:
                     self.logger.warning(
-                        f'「{work.get("name")}」evaluate 网络异常: {e}（5s 后重试一次）'
+                        f"「{name}」evaluate 网络异常: {e}（5s 后重试一次）"
                     )
                     time.sleep(5)
                     return self.session.post(
@@ -202,23 +217,23 @@ class Signer:
             for attempt in range(1, 4):
                 resp = _evaluate()
                 if self.debug:
-                    self.logger.debug(f"评分响应[{work.get('name')}]: {resp}")
+                    self.logger.debug(f"评分响应[{name}]: {resp}")
 
                 code = resp.get("code")
                 if code == 200:
                     self.logger.info(
-                        f'「{work.get("name")}」{work.get("authorName")} 评分完成：{score}分'
+                        f"「{name}」{artist} 评分完成：{score}分"
                     )
                     return True, resp
                 msg = resp.get("message") or resp.get("msg") or "未知错误"
                 if "频繁" in msg:
                     self.logger.warning(
-                        f"频率限制，等待后重试（{attempt}/3）「{work.get('name')}」"
+                        f"频率限制，等待后重试（{attempt}/3）「{name}」"
                     )
                     time.sleep(random.uniform(30, 60))
                     continue
                 if code == 405 and "资源状态异常" in msg:
-                    self.logger.warning(f'「{work.get("name")}」资源状态异常，跳过')
+                    self.logger.warning(f"「{name}」资源状态异常，跳过")
                     return False, resp
                 # 今日配额已满（'今日没有更多可评定歌曲啦' 等 405）——整体跳过不重试
                 if code == 405 and "没有更多" in str(msg):
@@ -226,8 +241,8 @@ class Signer:
                     return False, resp
                 self.logger.error(f"评分失败: {msg} (code={code})")
                 return False, resp
-            self.logger.error(f'「{work.get("name")}」频繁限流重试 3 次仍失败，放弃')
+            self.logger.error(f"「{name}」频繁限流重试 3 次仍失败，放弃")
             return False, resp
         except Exception as e:
-            self.logger.error(f'「{work.get("name")}」评分异常: {e}')
+            self.logger.error(f"「{name}」评分异常: {e}")
             return False, {"error": str(e)}

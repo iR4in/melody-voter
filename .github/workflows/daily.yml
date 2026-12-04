@@ -9,7 +9,7 @@ on:
 jobs:
   run:
     runs-on: ubuntu-latest
-    timeout-minutes: 25  # 基础任务补拟人间隔后总时长 ~13-18min，留余量
+    timeout-minutes: 75  # 每日 5~8 首 ×（播放≈歌曲时长 + 间隔 lognormal 中位 150s）≈ 35~55min，留余量
     env:
       # 可选：TG 通知（配置后启用；不配置则全部通知通道 no-op）
       # bot token 支持两种存法：单一 TG_BOT_TOKEN（标准）或拆段 TG_BOT_TOKEN_1..5
@@ -48,9 +48,13 @@ jobs:
 
       - name: Run daily tasks
         run: |
-          # 清掉当天旧日志（含此前失败的 Cookie 失效记录），确保检测只针对本次运行
-          # 否则同一天先失败、更新 cookie 后再跑一次会被历史 ERROR 误杀
-          rm -f data/logs/*$(date +%F).log
+          # 同一天可能重跑（更新 Cookie 后重试）。旧的当天日志不能直接删：
+          # 改名归档，既保证本次失败检测只看新日志，又保留证据可追溯
+          mkdir -p data/logs/archive
+          for f in data/logs/*-"$(date +%F)".log; do
+            [ -e "$f" ] || continue
+            mv "$f" "data/logs/archive/$(basename "$f" .log)-run${GITHUB_RUN_ID}.log"
+          done
           # TG 通知凭据：step 内联表达式再 export 一遍（部分环境 job 级 env 不展开 secrets；
           # python 侧还有 setting.json 的 tg_bot_token/tg_chat_id 字段兜底）
           export TG_BOT_TOKEN='${{ secrets.TG_BOT_TOKEN }}${{ secrets.TG_BOT_TOKEN_1 }}${{ secrets.TG_BOT_TOKEN_2 }}${{ secrets.TG_BOT_TOKEN_3 }}${{ secrets.TG_BOT_TOKEN_4 }}${{ secrets.TG_BOT_TOKEN_5 }}'
