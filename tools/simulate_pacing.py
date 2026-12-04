@@ -71,9 +71,11 @@ def main():
         lines = [f"[{t:%Y-%m-%d %H:%M:%S}] [INFO] 今日目标 {pacing.daily_quota()} 首"]
         n = pacing.daily_quota()
         for i in range(n):
-            # 每首耗时 = 播放等待 + 评分前间隔
+            # 每首耗时 = 播放等待 + 评分（曲终秒级打分）
+            # 间隔发生在两首之间，因此第一首之前不计间隔（与 2026-12-04 的顺序一致）
+            if i > 0:
+                t += timedelta(seconds=pacing.interval())
             t += timedelta(seconds=pacing.play_seconds({"duration": pacing.rng.randint(180, 300) * 1000}))
-            t += timedelta(seconds=pacing.interval())
             lines.append(
                 f"[{t:%Y-%m-%d %H:%M:%S}] [INFO] 「#{100000 + idx * 10 + i}」- 评分完成：{pacing.rng.randint(1, 5)}分"
             )

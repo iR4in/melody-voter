@@ -138,23 +138,12 @@ class Signer:
         # 日志用脱敏标识（默认 #id + "-"，MELODY_LOG_TITLES=1 才显示歌名）
         name, artist = work_ref(work)
         try:
-            # 相邻评分的**唯一**一处在评分前等待。
-            # 不要在 tasks 层再睡一次：两段 sleep 叠加会把配置窗口压成更窄的分布。
-            #
-            # 2026-12-03：等待形态从 U(15,20) 改为对数正态 + 长尾（src/pacing.py）。
-            # 理由：均匀窗口的 log-σ 只有 0.086（机器区间 <0.2），改后会落在 0.5~0.7。
+            # 2026-12-04：等待点已移出 sign()。
+            # 原来在评分前 sleep，服务端看到的是「歌放完 1.5~9 分钟才打分，
+            # 打完 1 秒就开下一首」——事件顺序与真人相反（真人：听完 → 几秒内
+            # 评分 → 隔一会儿 → 听下一首）。间隔现在由
+            # tasks._pause_between_songs() 在两次播放之间产生，sign() 保持零等待。
             pacing = self.config.get("_pacing")
-            if pacing is not None and pacing.enabled:
-                delay = pacing.interval()
-                self.logger.debug(f"评分前等待 {delay:.1f}s（对数正态）")
-            else:
-                delay = random.uniform(
-                    self.config.get("wait_time_min", 15),
-                    self.config.get("wait_time_max", 20),
-                )
-                self.logger.debug(f"评分前等待 {delay:.1f}s（固定窗口）")
-            time.sleep(delay)
-
             csrf = str(self.session.cookies.get("__csrf", ""))
             score = int(self.config["_pick_score_cb"]()) if callable(
                 self.config.get("_pick_score_cb")

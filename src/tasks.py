@@ -7,6 +7,7 @@
 - 需带 syncComment / source: "mp-music-partner"
 """
 import json
+import random
 import time
 from typing import List, Tuple
 
@@ -71,6 +72,39 @@ def report_listen(session, logger, work: dict, pacing=None) -> None:
     else:
         # PLAY_START 不被接受时仍补一次 PLAY_END，保证评分前置条件存在
         _post_interact(session, logger, work, "PLAY_END")
+    # 曲终到点下评分之间的手速：真人不会 0 秒同步，但也不会隔几分钟
+    time.sleep(random.uniform(0.8, 4.0))
+
+
+def _pause_between_songs(config: dict, logger) -> None:
+    """两首歌之间的停顿（本轮第一首不等待）。
+
+    2026-12-04 修正等待位置：原实现把间隔插在 PLAY_END 与 evaluate 之间，
+    服务端看到「放完 → 空等 1.5~9 分钟 → 评分 → 1 秒后开下一首」。真人是
+    「听完 → 1~4 秒评分 → 隔一阵 → 听下一首」。间隔属于歌与歌之间，
+    不属于歌与评分之间，所以挪到这里（sign() 已不再等待）。
+
+    计数器放在 config（同一次 run 内基础任务与额外任务共用），保证跨
+    两段任务时也只有一个连续节奏，而不是每段重新不计间隔。
+    """
+    if int(config.get("_songs_this_run", 0)) <= 0:
+        return
+    pacing = config.get("_pacing")
+    if pacing is not None and pacing.enabled:
+        delay = pacing.interval()
+        logger.debug(f"两首之间等待 {delay:.1f}s（对数正态）")
+    else:
+        delay = random.uniform(
+            float(config.get("wait_time_min", 15)),
+            float(config.get("wait_time_max", 20)),
+        )
+        logger.debug(f"两首之间等待 {delay:.1f}s（固定窗口）")
+    time.sleep(delay)
+
+
+def _mark_song_done(config: dict) -> None:
+    """记一首"已经过去"（成功或失败都算，间隔不因失败消失）。"""
+    config["_songs_this_run"] = int(config.get("_songs_this_run", 0)) + 1
 
 
 
@@ -130,12 +164,14 @@ class DailyTask:
             if task.get("completed"):
                 self.logger.info(f"「{work_ref(work)[0]}」已有评分：{task.get('score')}分")
                 continue
-            # 每日目标由 pacing 决定（默认 5~9 首，15% 概率只做 2~4 首）
+            # 每日目标由 pacing.daily_quota() 决定（humanize 关闭时退回每日上限）
             if result["done"] + result["failed"] >= target_count:
                 self.logger.info(f"今日目标 {target_count} 首已达成，停止基础任务")
                 break
             try:
-                # 先听（PLAY_START → 时长 → PLAY_END），再评分
+                # 两首之间的停顿在这里，不在评分前（见 _pause_between_songs）
+                _pause_between_songs(self.config, self.logger)
+                # 先听（PLAY_START → 时长 → PLAY_END），再评分（曲终 1~4 秒内）
                 report_listen(
                     self.session, self.logger, work, self.config.get("_pacing")
                 )
@@ -148,8 +184,9 @@ class DailyTask:
                 # 单首异常不炸穿整轮（对齐 ExtraTask 的容错粒度）
                 self.logger.warning(f"处理「{work_ref(work)[0]}」失败: {e}")
                 result["failed"] += 1
-            # 间隔统一由 Signer.sign() 内的唯一一处 sleep 控制：
-            # 此处再睡会与 signer 的 pre-sleep 叠加，把配置的窗口压成窄分布
+            finally:
+                _mark_song_done(self.config)
+            # 全程只有 _pause_between_songs 一处间隔睡眠，sign() 内不再等待
         return result
 
 
@@ -211,6 +248,8 @@ class ExtraTask:
                 break
             work = task.get("work", {})
             try:
+                # 与基础任务共用同一个"已过几首"计数器，跨段也是连续节奏
+                _pause_between_songs(self.config, self.logger)
                 report_listen(
                     self.session, self.logger, work, self.config.get("_pacing")
                 )
@@ -228,5 +267,7 @@ class ExtraTask:
                 self.logger.warning(f"处理「{work_ref(work)[0]}」失败: {e}")
                 result["failed"] += 1
                 continue
+            finally:
+                _mark_song_done(self.config)
         self.logger.info(f"额外评分任务完成: 本次 {result['done']} 个")
         return result

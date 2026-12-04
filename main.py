@@ -64,6 +64,8 @@ def run_account(account: dict, debug: bool = False):
     #    账号级 "humanize" 块优先；没写则用 src/pacing.py 的 DEFAULTS
     pacing = from_config(config)
     config["_pacing"] = pacing
+    # 本轮已经过去几首（基础 + 额外共用）：第一首不产生间隔，之后每首之前产生
+    config["_songs_this_run"] = 0
     if not pacing.enabled:
         logger.warning("[%s] humanize 已关闭：回到固定窗口 + 每日满额（机器指纹明显）" % name)
 
