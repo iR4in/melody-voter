@@ -86,6 +86,10 @@ class Logger:
     def warn(self, msg: str):
         self._write("WARN", msg)
 
+    def warning(self, msg: str):
+        """标准 logging 写法别名 —— 项目内多处按 logging.Logger 调用 .warning()"""
+        self._write("WARN", msg)
+
     def error(self, msg: str):
         self._write("ERROR", msg)
 
